@@ -427,9 +427,7 @@ local function end_combat_mode(player, reason, killer, weapon_image)
 				and reason.reason == "ctf_trapchest" then
 				weapon_image = "ctf_kill_list_trapchest.png"
 
-				if reason.no_kill then
-					killer = nil
-					elseif reason.trap_player then
+				if reason.trap_player then
 					-- Player-placed enemy trap: credit the placer.
 					killer = reason.trap_player
 				else
