@@ -96,7 +96,20 @@ local function play_trapchest_explosion(pos)
 end
 
 local function damage_trap_opener(player, trap)
-    player:set_hp(player:get_hp() - TRAP_DAMAGE, {
+    local old_hp = player:get_hp()
+
+    -- A non-lethal player-placed trap hit starts the normal CTF combat timer.
+    if old_hp > TRAP_DAMAGE and trap and trap.player
+            and trap.player ~= player:get_player_name() then
+        ctf_combat_mode.add_hitter(
+            player,
+            trap.player,
+            "ctf_kill_list_trapchest.png",
+            15
+        )
+    end
+
+    player:set_hp(old_hp - TRAP_DAMAGE, {
         type = "set_hp",
         reason = "ctf_trapchest",
         trap_player = trap and trap.player or nil,
