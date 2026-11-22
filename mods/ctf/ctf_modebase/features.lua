@@ -422,7 +422,22 @@ local function end_combat_mode(player, reason, killer, weapon_image)
 				recent_rankings.add(player, {deaths = 1}, true)
 			end
 		else
-			if reason ~= "punch" or killer == player then
+			if reason
+				and reason.type == "set_hp"
+				and reason.reason == "ctf_trapchest" then
+				weapon_image = "ctf_kill_list_trapchest.png"
+
+				if reason.trap_player then
+					-- Player-placed enemy trap: credit the placer.
+					killer = reason.trap_player
+				else
+					-- Map-generated traps follow the normal suicide-after-hit mechanic.
+					ctf_kill_list.add("", player, weapon_image)
+
+					killer, weapon_image = ctf_combat_mode.get_last_hitter(player)
+					comment = " (Suicide)"
+				end
+            elseif reason ~= "punch" or killer == player then
 				if reason == "punch" then
 					ctf_kill_list.add(player, player, weapon_image)
 					send_death_message(player, killer, weapon_image)
