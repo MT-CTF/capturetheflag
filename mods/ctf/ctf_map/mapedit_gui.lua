@@ -28,7 +28,7 @@ if ctf_core.settings.server_mode == "mapedit" then
 	minetest.register_on_joinplayer(greet_player)
 end
 
-local function edit_map(pname, map)
+local function edit_map(pname, map, skip_fix_light)
 	local p = minetest.get_player_by_name(pname)
 
 	minetest.close_formspec(pname, "ctf_map:loading")
@@ -48,7 +48,9 @@ local function edit_map(pname, map)
 	minetest.settings:set("time_speed", map.time_speed * 72)
 	minetest.registered_chatcommands["time"].func(pname, tostring(map.start_time))
 
-	minetest.after(8, minetest.fix_light, map.pos1, map.pos2)
+	if not skip_fix_light then
+		core.after(8, core.fix_light, map.pos1, map.pos2)
+	end
 
 	context[pname] = map
 end
@@ -66,9 +68,9 @@ function ctf_map.set_flag_location(pname, teamname, pos)
 end
 
 local function dothenext(time, dir, func)
-	minetest.after(time, function()
+	core.after(time, function()
 		local next = function(dir2, time2)
-			dothenext(time2 or time, dir2, func)
+			dothenext(time2, dir2, func)
 		end
 
 		func(next, dir)
@@ -76,9 +78,24 @@ local function dothenext(time, dir, func)
 end
 
 ctf_map.register_map_command("resave_all", function(name, params)
-	local maplist = table.copy(ctf_map.registered_maps)
+	local fast, nosave = false, false
 
-	dothenext(1, 1, function(next, dir)
+	for _, param in ipairs(params) do
+		if param == "fast" then
+			fast = true
+		elseif param == "nosave" then
+			nosave = true
+		else
+			return false, "Usage: /ctf_map resave_all [fast] [nosave]"
+		end
+	end
+
+	local maplist = table.copy(ctf_map.registered_maps)
+	local disabled_delay = fast and 0 or 1
+	local enabled_delay = fast and 0 or 10
+
+	-- "fast" runs each map on the next server step instead of waiting between maps
+	dothenext(disabled_delay, 1, function(next, dir)
 		if not maplist[dir] then
 			minetest.chat_send_player(
 				name,
@@ -92,7 +109,7 @@ ctf_map.register_map_command("resave_all", function(name, params)
 
 		if map.enabled then
 			ctf_map.place_map(map, function()
-				edit_map(name, map)
+				edit_map(name, map, true)
 
 				if context[name].initial_stuff[1] == "none" then
 					table.remove(context[name].initial_stuff, 1)
@@ -102,19 +119,18 @@ ctf_map.register_map_command("resave_all", function(name, params)
 					context[name].treasures = nil
 				end
 
-				minetest.load_area(map.pos1, map.pos2)
-				minetest.after(2, minetest.fix_light, map.pos1, map.pos2)
+				core.load_area(map.pos1, map.pos2)
 
-				if not params or params[1] ~= "nosave" then
+				if not nosave then
 					ctf_map.save_map(context[name])
 				end
 
 				context[name] = nil
 
-				next(dir + 1, 10)
+				next(dir + 1, enabled_delay)
 			end)
 		else
-			next(dir + 1)
+			next(dir + 1, disabled_delay)
 		end
 	end)
 end)
