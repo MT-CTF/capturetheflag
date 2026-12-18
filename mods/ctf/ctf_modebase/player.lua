@@ -111,15 +111,14 @@ local function is_initial_stuff(player, iname)
 	end
 end
 
--- Local per-mode cache of spawn ordering: flat key -> { [name] = slot }.
-local spawn_order_cache = {}
+-- "<mode>:<spawn order key>" -> { [simplified name] = slot }
+local inv_order_saves = {}
 
+-- Only called while a mode is active, so current_mode is a valid prefix
 local function get_spawn_order_key(player)
 	local mode = ctf_modebase:get_current_mode()
-	if mode and mode.get_spawn_order_key then
-		return mode.get_spawn_order_key(player)
-	end
-	return player:get_player_name()
+	local key = (mode and mode.get_spawn_order_key) and mode.get_spawn_order_key(player) or player:get_player_name()
+	return ctf_modebase.current_mode .. ":" .. key
 end
 
 -- Saves the positions of the player's current main inventory as their spawn
@@ -139,7 +138,7 @@ function ctf_modebase.player.save_initial_stuff_positions(player)
 		end
 	end
 
-	spawn_order_cache[get_spawn_order_key(player)] = ssp
+	inv_order_saves[get_spawn_order_key(player)] = ssp
 end
 
 -- Arranges stacks using cached positions. The hotbar (slots 1-8) keeps its
@@ -340,7 +339,7 @@ function ctf_modebase.player.give_initial_stuff(player)
 	end)
 
 	if target_inv == "initial_stuff" then
-		local ssp = spawn_order_cache[get_spawn_order_key(player)]
+		local ssp = inv_order_saves[get_spawn_order_key(player)]
 
 		if ssp then
 			local initial, other = {}, {}
@@ -557,10 +556,6 @@ end
 function ctf_modebase.player.is_playing(player)
 	return true
 end
-
-ctf_api.register_on_mode_start(function()
-	spawn_order_cache = {}
-end)
 
 ctf_api.register_on_new_match(function()
 	for _, player in pairs(minetest.get_connected_players()) do

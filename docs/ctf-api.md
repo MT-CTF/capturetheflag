@@ -18,7 +18,7 @@ ls mods/*/
 On match start, players are allocated to teams, their inventories are emptied, initial stuff is given via `ctf_modebase.player.give_initial_stuff()`, and they are teleported near their flag.
 Note: The 'give' always runs before the teleport. On respawn, `registered_on_respawnplayer` callbacks run first and the mode's `on_respawnplayer` teleports afterwards. Class switching in Classes mode triggers a 'give' with no teleport.
 
-With `manual_initial_stuff_ordering` enabled, the first give per mode (per class in Classes mode) shows the ordering formspec; the arrangement is cached in memory until mode end and later 'give's apply it silently. The cache is refreshed from the formspec on close or via the crafting inventory's save button, and the formspec reshows whenever a give contains items the cache doesn't know.
+With `manual_initial_stuff_ordering` enabled, the first give per mode (per class in Classes mode) shows the ordering formspec; the arrangement is kept in memory per mode (and per class) until the server restarts and later 'give's apply it silently. The cache is refreshed from the formspec on close or via the crafting inventory's save button, and the formspec reshows whenever a give contains items the cache doesn't know.
 
 **NOTE:** Since giving happens before teleporting, `player:get_pos()` inside give-time code returns the pre-teleport position. Use `minetest.after(0, ...)` for position-dependent code
 

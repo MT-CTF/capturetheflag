@@ -209,7 +209,7 @@ if core.global_exists("sfinv") then
 				formspec = formspec ..
 					"image_button[1,3.8;1,1;crafting_save_icon.png;save_inv_order;]" ..
 					"tooltip[save_inv_order;Saves the order of the items in your inventory" ..
-					"\n(Your saved order is used when you respawn, and lasts until the mode ends)]"
+					"\n(Your saved order is used when you respawn, and lasts until the server restarts)]"
 			end
 
 			return sfinv.make_formspec(player, context, formspec, true)
