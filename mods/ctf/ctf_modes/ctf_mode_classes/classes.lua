@@ -113,7 +113,12 @@ local function dist_from_flag(player)
 	local tname = ctf_teams.get(player)
 	if not tname then return 0 end
 
-	return vector.distance(ctf_map.current_map.teams[tname].flag_pos, player:get_pos())
+	local cmap = ctf_map.current_map
+	if not cmap or not cmap.teams or not cmap.teams[tname] or not cmap.teams[tname].flag_pos then
+		return 0
+	end
+
+	return vector.distance(cmap.teams[tname].flag_pos, player:get_pos())
 end
 
 --
