@@ -94,7 +94,6 @@ That's your flag!=Ceci est votre drapeau!
 New match: @1 map by @2, @3 mode=
 [NOTICE] Server restarting in 5 seconds=[Annonce] Le serveur redémarrera dans 5 secondes
 Restarting server at imperator request.=Redémarrage du serveur à la demande de l'opérateur.
-Tip: Count to 15 before clicking reconnect=Astuce: Veuillez patienter 15 secondes avant de cliquer sur le bouton de reconnexion
 Set a new map and mode=Définir une nouvelle carte avec un nouveau mode
 [-f] [mode:technical modename] [technical mapname]=[-f] [mode:nom technique] [nom de carte]
 No such map=Carte inexistante

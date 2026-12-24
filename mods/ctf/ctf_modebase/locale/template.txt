@@ -94,7 +94,6 @@ That's your flag!=
 New match: @1 map by @2, @3 mode=
 [NOTICE] Server restarting in 5 seconds=
 Restarting server at imperator request.=
-Tip: Count to 15 before clicking reconnect=
 Set a new map and mode=
 [-f] [mode:technical modename] [technical mapname]=
 No such map=
