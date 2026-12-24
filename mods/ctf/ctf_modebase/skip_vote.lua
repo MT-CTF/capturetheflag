@@ -39,10 +39,16 @@ function ctf_modebase.skip_vote.start_vote()
 		timer = nil
 	end
 
+	local players = minetest.get_connected_players()
+	if #players == 0 then
+		timer = minetest.after(SKIP_DELAY, ctf_modebase.skip_vote.start_vote)
+		return
+	end
+
 	votes = {}
 	voters_count = 0
 
-	for _, player in ipairs(minetest.get_connected_players()) do
+	for _, player in ipairs(players) do
 		add_vote_hud(player)
 		minetest.sound_play("ctf_modebase_notification", {
 			gain = 0.8,
