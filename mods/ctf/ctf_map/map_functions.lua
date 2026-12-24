@@ -102,78 +102,37 @@ end
 --- VOXELMANIP FUNCTIONS
 --
 
-local ID_IGNORE = minetest.CONTENT_IGNORE
+local function set_vm_node_name(vm, pos, name, clear_param2)
+	local node = vm:get_node_at(pos)
+	node.name = name
+	if clear_param2 then
+		node.param2 = 0
+	end
+	vm:set_node_at(pos, node)
+end
+
+-- Mapblock hash -> {[barrier node pos] = replacement node name}, filled by prepare_map_nodes
+local BARRIER_DATA = {}
 
 ---@param mapmeta table Map meta table
 ---@param callback function
-local BARRIER_DATA = {}
 function ctf_map.remove_barrier(mapmeta, callback)
-	local pos1, pos2 = vector.sort(mapmeta.barrier_area.pos1, mapmeta.barrier_area.pos2)
+	-- One VoxelManip per mapblock: only blocks containing barriers get rewritten and resent to clients
+	for _, nodes in pairs(BARRIER_DATA) do
+		local block_pos = next(nodes)
+		local vm = VoxelManip(block_pos, block_pos)
 
-	if not next(BARRIER_DATA) then
-		if not ctf_core.settings.low_ram_mode then
-			minetest.log("warning", "Barrier data wasn't generated at map placement, falling back on barrier_area method...")
+		for pos, name in pairs(nodes) do
+			set_vm_node_name(vm, pos, name, false)
+			core.transforming_liquid_add(pos)
 		end
 
-		local target = pos2.y
-		pos2.y = pos1.y
-
-		local interval = 0
-		while pos2.y < target do
-			pos1.y = math.min(pos1.y, target-1)
-			pos2.y = math.min(pos1.y + 10, target)
-
-			minetest.after(0 + interval, function(p1, p2)
-				local vm = VoxelManip(p1, p2)
-				local data = vm:get_data()
-
-				for i, id in pairs(data) do
-					local done = false
-
-					for barriernode_id, replacement_id in pairs(ctf_map.barrier_nodes) do
-						if id == barriernode_id then
-
-							data[i] = replacement_id
-							done = true
-							break
-						end
-					end
-
-					if not done then
-						data[i] = ID_IGNORE
-					end
-				end
-
-				vm:set_data(data)
-				vm:write_to_map(false)
-
-				if p2.y == target then
-					local liqvm = VoxelManip(mapmeta.pos1, mapmeta.pos2)
-					liqvm:update_liquids()
-				end
-			end, pos1:copy(), pos2:copy())
-
-			interval = interval + 0.5
-			pos1.y = pos1.y + 10
-		end
-
-		minetest.log("action", "Clearing barriers using mapmeta.barrier_area, will take around "..(interval).." seconds")
-		minetest.after(interval/2, callback)
-	else
-		local vm = VoxelManip(pos1, pos2)
-		local data = vm:get_data()
-
-		for i, cid in pairs(BARRIER_DATA) do
-			data[i] = cid
-		end
-
-		BARRIER_DATA = {} -- no longer needed
-
-		vm:set_data(data)
-		vm:update_liquids()
 		vm:write_to_map(false)
-		minetest.after(0, callback)
 	end
+
+	BARRIER_DATA = {} -- no longer needed
+
+	minetest.after(0, callback)
 end
 
 
@@ -260,15 +219,6 @@ local function get_place_positions(a, vm, pos1, pos2)
 	end
 
 	return ret
-end
-
-local function set_vm_node_name(vm, pos, name, clear_param2)
-	local node = vm:get_node_at(pos)
-	node.name = name
-	if clear_param2 then
-		node.param2 = 0
-	end
-	vm:set_node_at(pos, node)
 end
 
 -- Sparse counterpart of prepare_nodes: C-level find_nodes_in_area returns only
@@ -366,10 +316,17 @@ end
 local function generate_barrier_data_sparse(found, barrier_rep_by_name, Nx, Ny, pos1, mutated_vi)
 	BARRIER_DATA = {}
 	for name, rep in pairs(barrier_rep_by_name) do
+		local rep_name = core.get_name_from_content_id(rep)
 		for _, pos in ipairs(found[name] or {}) do
 			local vi = (pos.z - pos1.z) * Ny * Nx + (pos.y - pos1.y) * Nx + (pos.x - pos1.x) + 1
 			if not mutated_vi[vi] then
-				BARRIER_DATA[vi] = rep
+				local hash = core.hash_node_position({
+					x = math.floor(pos.x / core.MAP_BLOCKSIZE),
+					y = math.floor(pos.y / core.MAP_BLOCKSIZE),
+					z = math.floor(pos.z / core.MAP_BLOCKSIZE),
+				})
+				BARRIER_DATA[hash] = BARRIER_DATA[hash] or {}
+				BARRIER_DATA[hash][pos] = rep_name
 			end
 		end
 	end
@@ -406,13 +363,11 @@ function ctf_map.prepare_map_nodes(mapmeta, treasurefy_node_callback, team_chest
 	for cid in pairs(op_by_cid) do
 		add_name(core.get_name_from_content_id(cid))
 	end
-	if not ctf_core.settings.low_ram_mode then
-		for cid, rep in pairs(ctf_map.barrier_nodes) do
-			local name = core.get_name_from_content_id(cid)
-			if name then
-				add_name(name)
-				barrier_rep_by_name[name] = rep
-			end
+	for cid, rep in pairs(ctf_map.barrier_nodes) do
+		local name = core.get_name_from_content_id(cid)
+		if name then
+			add_name(name)
+			barrier_rep_by_name[name] = rep
 		end
 	end
 
@@ -423,9 +378,7 @@ function ctf_map.prepare_map_nodes(mapmeta, treasurefy_node_callback, team_chest
 	place_treasure_chests_sparse(mapmeta, vm, pos1, pos2, treasurefy_node_callback, mutated_vi)
 	place_trap_chests_sparse(mapmeta, vm, pos1, pos2, mutated_vi)
 
-	if not ctf_core.settings.low_ram_mode then
-		generate_barrier_data_sparse(found, barrier_rep_by_name, Nx, Ny, pos1, mutated_vi)
-	end
+	generate_barrier_data_sparse(found, barrier_rep_by_name, Nx, Ny, pos1, mutated_vi)
 
 	vm:update_liquids()
 	-- No relight here: place_map's emerge_area callback runs fix_light after this.
