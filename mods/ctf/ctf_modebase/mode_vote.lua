@@ -7,6 +7,7 @@ local votes = nil
 local voted = nil
 local voters_count = nil
 local new_mode
+local zero_vote_count = 0
 
 ctf_modebase.mode_vote = {}
 
@@ -181,6 +182,14 @@ function ctf_modebase.mode_vote.end_vote()
 		average_vote = MAX_ROUNDS -- no votes, default to max rounds
 	end
 
+	-- Prevent an endless 0-vote loop: #modelist 0 votes in a row plays 1 match instead
+	if average_vote <= 0 then
+		zero_vote_count = zero_vote_count + 1
+		if zero_vote_count >= #ctf_modebase.modelist then
+			average_vote = 1
+		end
+	end
+
 	votes_result = string.format(
 		"Voting is over. The mode %s will be played for %d match%s\n%s",
 		HumanReadable(new_mode),
@@ -198,6 +207,7 @@ function ctf_modebase.mode_vote.end_vote()
 	if average_vote <= 0 then
 		minetest.after(2, ctf_modebase.mode_vote.start_vote)
 	else
+		zero_vote_count = 0
 		ctf_modebase.mode_on_next_match = new_mode
 		ctf_modebase.start_match_after_vote()
 	end
