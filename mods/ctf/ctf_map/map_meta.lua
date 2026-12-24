@@ -49,6 +49,26 @@ local function get_map_position(idx)
 	end
 end
 
+do
+	local file = io.open(core.get_worldpath() .. "/readonly/maps.json", "r")
+
+	if file and ctf_core.settings.server_mode == "play" then
+		ctf_map.readonly_info = assert(core.parse_json(file:read("*a")), "Failed to read maps.json")
+	end
+
+	if file then file:close() end
+end
+
+local function get_map_slot(idx, dirname)
+	local info = ctf_map.readonly_info
+
+	if not info then
+		return idx
+	end
+
+	return info.maps[dirname] and info.maps[dirname].slot or info.slot_count + idx
+end
+
 function ctf_map.load_map_meta(idx, dirname)
 	assert(ctf_map.map_path[dirname], "Map "..dirname.." not found")
 
@@ -59,7 +79,7 @@ function ctf_map.load_map_meta(idx, dirname)
 	minetest.log("info", "load_map_meta: Loading map meta from '" .. dirname .. "/map.conf'")
 
 	local map
-	local offset = get_map_position(idx)
+	local offset = get_map_position(get_map_slot(idx, dirname))
 
 	if not meta:get("map_version") then
 		if not meta:get("r") then

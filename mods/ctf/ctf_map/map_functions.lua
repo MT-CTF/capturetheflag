@@ -2,6 +2,26 @@ local S = minetest.get_translator(minetest.get_current_modname())
 
 local readonly_map = core.path_exists(core.get_worldpath().."/readonly/map.sqlite")
 
+local function is_in_readonly_map(dirname)
+	if not readonly_map or ctf_core.settings.server_mode ~= "play" then
+		return false
+	end
+
+	if not ctf_map.readonly_info then
+		return true
+	end
+
+	local entry = ctf_map.readonly_info.maps[dirname]
+
+	if entry and entry.up_to_date == nil then
+		local file = assert(io.open(ctf_map.map_path[dirname] .. "/map.mts", "rb"))
+		entry.up_to_date = core.sha1(file:read("*a")) == entry.sha1
+		file:close()
+	end
+
+	return entry and entry.up_to_date or false
+end
+
 function ctf_map.announce_map(map)
 	local msg = (minetest.colorize("#fcdb05", S("Map")) .. ": " .. minetest.colorize("#f49200", map.name) ..
 	minetest.colorize("#fcdb05", " " .. S("by")) .. " " .. minetest.colorize("#f49200", map.author))
@@ -16,7 +36,13 @@ function ctf_map.place_map(mapmeta, callback)
 	local schempath = ctf_map.map_path[dirname] .. "/map.mts"
 	local start_time = core.get_us_time()
 
-	if readonly_map and ctf_core.settings.server_mode == "play" then
+	mapmeta.winterized = nil
+
+	if is_in_readonly_map(dirname) then
+		if ctf_map.readonly_info then
+			mapmeta.winterized = ctf_map.readonly_info.maps[dirname].winterized
+		end
+
 		core.log("action", "Using readonly map file, deleting changes to map...")
 		core.delete_area(mapmeta.pos1, mapmeta.pos2)
 
@@ -157,6 +183,11 @@ local NAME_IGNORE = "ignore"
 local NAME_TRAP_CHEST = "ctf_trapchest:trapchest"
 local NAME_CHEST = "ctf_map:chest"
 
+ctf_map.chest_replaceable = {
+	[NAME_AIR] = true,
+	[NAME_WATER] = true,
+}
+
 -- Equivalent to indexing the original flat `data` table at the row-major index
 -- (z, y, x) over the emerged `pos1..pos2` window, without materialising that
 -- multi-million-entry Lua table. Out-of-range indices yield nil, as in Lua.
@@ -187,6 +218,7 @@ local function get_place_positions(a, vm, pos1, pos2)
 	local Sz = math.min(a.pos1.z, a.pos2.z)
 	local Mz = math.max(a.pos1.z, a.pos2.z) - Sz + 1
 
+	local replaceable = ctf_map.chest_replaceable
 	local ret = {}
 	local random_state = {}
 	local random_count = Mx * My * Mz
@@ -205,15 +237,15 @@ local function get_place_positions(a, vm, pos1, pos2)
 
 		local vi = (z - pos1.z) * Ny * Nx + (y - pos1.y) * Nx + (x - pos1.x) + 1
 		local name_here = flat_name_at(vm, vi, pos1, Nx, Ny, Nz)
-		if name_here == NAME_AIR or name_here == NAME_WATER then
+		if replaceable[name_here] then
 			local name_below = flat_name_at(vm,
 				(z - pos1.z) * Ny * Nx + (y - 1 - pos1.y) * Nx + (x - pos1.x) + 1,
 				pos1, Nx, Ny, Nz)
-			if name_below ~= NAME_AIR and name_below ~= NAME_IGNORE and name_below ~= NAME_WATER then
+			if name_below ~= NAME_IGNORE and not replaceable[name_below] then
 				local name_above = flat_name_at(vm,
 					(z - pos1.z) * Ny * Nx + (y + 1 - pos1.y) * Nx + (x - pos1.x) + 1,
 					pos1, Nx, Ny, Nz)
-				if name_above == NAME_AIR or name_above == NAME_WATER then
+				if replaceable[name_above] then
 					table_insert(ret, {vi = vi, x = x, y = y, z = z})
 					if #ret >= a.amount then
 						return ret
