@@ -58,6 +58,7 @@ function ctf_map.place_map(mapmeta, callback)
 
 	core.emerge_area(mapmeta.pos1, mapmeta.pos2, function(blockpos, action, calls_remaining)
 		if calls_remaining <= 0 then
+			-- Only relight of the finished map: mapgen resets light during this emerge. Never skip it.
 			if not core.fix_light(mapmeta.pos1, mapmeta.pos2) then
 				core.log("action", "[CTF Map] Failed to fix lighting")
 			else
@@ -76,8 +77,6 @@ end
 --
 
 local ID_IGNORE = minetest.CONTENT_IGNORE
-local ID_AIR = minetest.CONTENT_AIR
-local ID_WATER = minetest.get_content_id("default:water_source")
 
 ---@param mapmeta table Map meta table
 ---@param callback function
@@ -152,12 +151,32 @@ function ctf_map.remove_barrier(mapmeta, callback)
 end
 
 
-local ID_CHEST = minetest.get_content_id("ctf_map:chest")
-local function get_place_positions(a, data, pos1, pos2)
+local NAME_AIR = "air"
+local NAME_WATER = "default:water_source"
+local NAME_IGNORE = "ignore"
+local NAME_TRAP_CHEST = "ctf_trapchest:trapchest"
+local NAME_CHEST = "ctf_map:chest"
+
+-- Equivalent to indexing the original flat `data` table at the row-major index
+-- (z, y, x) over the emerged `pos1..pos2` window, without materialising that
+-- multi-million-entry Lua table. Out-of-range indices yield nil, as in Lua.
+local function flat_name_at(vm, vi, pos1, Nx, Ny, Nz)
+	if vi < 1 or vi > Nx * Ny * Nz then
+		return nil
+	end
+	local k = vi - 1
+	local x = k % Nx + pos1.x
+	local y = math.floor(k / Nx) % Ny + pos1.y
+	local z = math.floor(k / Ny / Nx) + pos1.z
+	return vm:get_node_at({x = x, y = y, z = z}).name
+end
+
+local function get_place_positions(a, vm, pos1, pos2)
 	if a.amount <= 0 then return {} end
 
 	local Nx = pos2.x - pos1.x + 1
 	local Ny = pos2.y - pos1.y + 1
+	local Nz = pos2.z - pos1.z + 1
 
 	local Sx = math.min(a.pos1.x, a.pos2.x)
 	local Mx = math.max(a.pos1.x, a.pos2.x) - Sx + 1
@@ -185,16 +204,21 @@ local function get_place_positions(a, data, pos1, pos2)
 		local z = math_floor(pos / My / Mx) + Sz
 
 		local vi = (z - pos1.z) * Ny * Nx + (y - pos1.y) * Nx + (x - pos1.x) + 1
-		local id_below = data[(z - pos1.z) * Ny * Nx + (y - 1 - pos1.y) * Nx + (x - pos1.x) + 1]
-		local id_above = data[(z - pos1.z) * Ny * Nx + (y + 1 - pos1.y) * Nx + (x - pos1.x) + 1]
-
-		if (data[vi] == ID_AIR or data[vi] == ID_WATER) and
-			id_below ~= ID_AIR and id_below ~= ID_IGNORE and id_below ~= ID_WATER and
-			(id_above == ID_AIR or id_above == ID_WATER)
-		then
-			table_insert(ret, {vi=vi, x=x, y=y, z=z})
-			if #ret >= a.amount then
-				return ret
+		local name_here = flat_name_at(vm, vi, pos1, Nx, Ny, Nz)
+		if name_here == NAME_AIR or name_here == NAME_WATER then
+			local name_below = flat_name_at(vm,
+				(z - pos1.z) * Ny * Nx + (y - 1 - pos1.y) * Nx + (x - pos1.x) + 1,
+				pos1, Nx, Ny, Nz)
+			if name_below ~= NAME_AIR and name_below ~= NAME_IGNORE and name_below ~= NAME_WATER then
+				local name_above = flat_name_at(vm,
+					(z - pos1.z) * Ny * Nx + (y + 1 - pos1.y) * Nx + (x - pos1.x) + 1,
+					pos1, Nx, Ny, Nz)
+				if name_above == NAME_AIR or name_above == NAME_WATER then
+					table_insert(ret, {vi = vi, x = x, y = y, z = z})
+					if #ret >= a.amount then
+						return ret
+					end
+				end
 			end
 		end
 
@@ -206,38 +230,39 @@ local function get_place_positions(a, data, pos1, pos2)
 	return ret
 end
 
-local function prepare_nodes(pos1, pos2, data, team_chest_items, blacklisted_nodes)
-	local Nx = pos2.x - pos1.x + 1
-	local Ny = pos2.y - pos1.y + 1
-
-	local math_floor = math.floor
-
-	local nodes = {}
-	for _, node in ipairs(blacklisted_nodes) do
-		nodes[minetest.get_content_id(node)] = false
+local function set_vm_node_name(vm, pos, name, clear_param2)
+	local node = vm:get_node_at(pos)
+	node.name = name
+	if clear_param2 then
+		node.param2 = 0
 	end
+	vm:set_node_at(pos, node)
+end
 
-	for _, team in ipairs(ctf_teams.teamlist) do
-		if not ctf_teams.team[team].not_playing then
-			local node = "ctf_teams:chest_" .. team
-			nodes[minetest.get_content_id(node)] = minetest.registered_nodes[node]
+-- Sparse counterpart of prepare_nodes: C-level find_nodes_in_area returns only
+-- the matching positions, then the original operations are replayed in the
+-- original ascending flat-index order. `op_by_cid` is keyed by content ID so
+-- aliases and blacklist/team-chest collisions resolve exactly as before.
+local function prepare_nodes_sparse(vm, found, op_by_cid, team_chest_items, Nx, Ny, pos1, mutated_vi)
+	local ops = {}
+	local get_name = core.get_name_from_content_id
+	for cid, op in pairs(op_by_cid) do
+		local name = get_name(cid)
+		for _, pos in ipairs(found[name] or {}) do
+			local vi = (pos.z - pos1.z) * Ny * Nx + (pos.y - pos1.y) * Nx + (pos.x - pos1.x) + 1
+			ops[#ops + 1] = {vi = vi, pos = pos, cid = cid, op = op}
 		end
 	end
+	table.sort(ops, function(a, b) return a.vi < b.vi end)
 
-	for i, v in ipairs(data) do
-		local op = nodes[v]
-		if op == false then
-			data[i] = ID_AIR
-		elseif op then
-			-- it's a team chest
-			local x = (i - 1) % Nx + pos1.x
-			local y = math_floor((i - 1) / Nx) % Ny + pos1.y
-			local z = math_floor((i - 1) / Ny / Nx) + pos1.z
-			local pos = {x=x, y=y, z=z}
-
-			op.on_construct(pos)
-
-			local inv = minetest.get_meta(pos):get_inventory()
+	for _, o in ipairs(ops) do
+		if o.op == false then
+			-- Only `data[i]` (content) changed in the original; preserve param1/param2.
+			set_vm_node_name(vm, o.pos, NAME_AIR, false)
+			mutated_vi[o.vi] = true
+		else
+			o.op.on_construct(o.pos)
+			local inv = core.get_meta(o.pos):get_inventory()
 			inv:set_list("main", team_chest_items)
 			inv:set_list("pro", {})
 			inv:set_list("helper", {})
@@ -245,16 +270,16 @@ local function prepare_nodes(pos1, pos2, data, team_chest_items, blacklisted_nod
 	end
 end
 
-local function place_treasure_chests(mapmeta, pos1, pos2, data, param2_data, treasurefy_node_callback)
+local function place_treasure_chests_sparse(mapmeta, vm, pos1, pos2, treasurefy_node_callback, mutated_vi)
 	for i, a in pairs(mapmeta.chests) do
-		local place_positions = get_place_positions(a, data, pos1, pos2)
+		local place_positions = get_place_positions(a, vm, pos1, pos2)
 
 		for _, pos in ipairs(place_positions) do
-			data[pos.vi] = ID_CHEST
-			param2_data[pos.vi] = 0
+			set_vm_node_name(vm, pos, NAME_CHEST, true)
+			mutated_vi[pos.vi] = true
 
-			-- Treasurefy
-			minetest.registered_nodes["ctf_map:chest"].on_construct(pos)
+			-- Treasurefy (same map-side calls as before, in the same order).
+			core.registered_nodes[NAME_CHEST].on_construct(pos)
 
 			local inv = minetest.get_meta(pos):get_inventory()
 			inv:set_list("main", {})
@@ -277,19 +302,17 @@ local function place_treasure_chests(mapmeta, pos1, pos2, data, param2_data, tre
 	end
 end
 
-local function place_trap_chests(mapmeta, pos1, pos2, data, param2_data)
-	if not mapmeta.trap_chests or not minetest.registered_nodes["ctf_trapchest:trapchest"] then
+local function place_trap_chests_sparse(mapmeta, vm, pos1, pos2, mutated_vi)
+	if not mapmeta.trap_chests or not core.registered_nodes[NAME_TRAP_CHEST] then
 		return
 	end
 
-	local ID_TRAP_CHEST = minetest.get_content_id("ctf_trapchest:trapchest")
-
 	for i, a in pairs(mapmeta.trap_chests) do
-		local place_positions = get_place_positions(a, data, pos1, pos2)
+		local place_positions = get_place_positions(a, vm, pos1, pos2)
 
 		for _, pos in ipairs(place_positions) do
-			data[pos.vi] = ID_TRAP_CHEST
-			param2_data[pos.vi] = 0
+			set_vm_node_name(vm, pos, NAME_TRAP_CHEST, true)
+			mutated_vi[pos.vi] = true
 		end
 
 		if #place_positions < a.amount then
@@ -306,14 +329,15 @@ local function place_trap_chests(mapmeta, pos1, pos2, data, param2_data)
 	end
 end
 
-local function generate_barrier_data(pos1, pos2, data)
+-- Original generate_barrier_data runs after prepare_nodes and chest placement,
+-- so positions overwritten by either are excluded here.
+local function generate_barrier_data_sparse(found, barrier_rep_by_name, Nx, Ny, pos1, mutated_vi)
 	BARRIER_DATA = {}
-
-	local bnodes = ctf_map.barrier_nodes
-	for i, v in ipairs(data) do
-		for b, rep in pairs(bnodes) do
-			if v == b then
-				BARRIER_DATA[i] = rep
+	for name, rep in pairs(barrier_rep_by_name) do
+		for _, pos in ipairs(found[name] or {}) do
+			local vi = (pos.z - pos1.z) * Ny * Nx + (pos.y - pos1.y) * Nx + (pos.x - pos1.x) + 1
+			if not mutated_vi[vi] then
+				BARRIER_DATA[vi] = rep
 			end
 		end
 	end
@@ -322,20 +346,56 @@ end
 function ctf_map.prepare_map_nodes(mapmeta, treasurefy_node_callback, team_chest_items, blacklisted_nodes)
 	local vm = VoxelManip()
 	local pos1, pos2 = vm:read_from_map(mapmeta.pos1, mapmeta.pos2)
+	local Nx = pos2.x - pos1.x + 1
+	local Ny = pos2.y - pos1.y + 1
 
-	local data = vm:get_data()
-	local param2_data = vm:get_param2_data()
-
-	prepare_nodes(pos1, pos2, data, team_chest_items, blacklisted_nodes)
-	place_treasure_chests(mapmeta, pos1, pos2, data, param2_data, treasurefy_node_callback)
-	place_trap_chests(mapmeta, pos1, pos2, data, param2_data)
-
-	if not ctf_core.settings.low_ram_mode then
-		generate_barrier_data(pos1, pos2, data)
+	-- Team chests override blacklisted nodes
+	local op_by_cid = {}
+	for _, name in ipairs(blacklisted_nodes) do
+		op_by_cid[core.get_content_id(name)] = false
+	end
+	for _, team in ipairs(ctf_teams.teamlist) do
+		if not ctf_teams.team[team].not_playing then
+			local name = "ctf_teams:chest_" .. team
+			op_by_cid[core.get_content_id(name)] = core.registered_nodes[name]
+		end
 	end
 
-	vm:set_data(data)
-	vm:set_param2_data(param2_data)
+	-- Find everything in one map scan
+	local names = {}
+	local seen = {}
+	local barrier_rep_by_name = {}
+	local function add_name(name)
+		if name and not seen[name] then
+			seen[name] = true
+			names[#names + 1] = name
+		end
+	end
+	for cid in pairs(op_by_cid) do
+		add_name(core.get_name_from_content_id(cid))
+	end
+	if not ctf_core.settings.low_ram_mode then
+		for cid, rep in pairs(ctf_map.barrier_nodes) do
+			local name = core.get_name_from_content_id(cid)
+			if name then
+				add_name(name)
+				barrier_rep_by_name[name] = rep
+			end
+		end
+	end
+
+	local found = #names > 0 and core.find_nodes_in_area(pos1, pos2, names, true) or {}
+	local mutated_vi = {}
+
+	prepare_nodes_sparse(vm, found, op_by_cid, team_chest_items, Nx, Ny, pos1, mutated_vi)
+	place_treasure_chests_sparse(mapmeta, vm, pos1, pos2, treasurefy_node_callback, mutated_vi)
+	place_trap_chests_sparse(mapmeta, vm, pos1, pos2, mutated_vi)
+
+	if not ctf_core.settings.low_ram_mode then
+		generate_barrier_data_sparse(found, barrier_rep_by_name, Nx, Ny, pos1, mutated_vi)
+	end
+
 	vm:update_liquids()
-	vm:write_to_map(true)
+	-- No relight here: place_map's emerge_area callback runs fix_light after this.
+	vm:write_to_map(false)
 end
